@@ -21,10 +21,6 @@ export class Crawler extends Container<InternoEnv> {
   sleepAfter = "15m";
   enableInternet = true;
 
-  static outboundByHost = {
-    "felbot.interno": (req: Request, env: InternoEnv) => gestisciInterno(req, env),
-  };
-
   /** Prima di spegnersi chiede al container se sta ancora lavorando. */
   override async onActivityExpired(): Promise<void> {
     try {
@@ -40,3 +36,12 @@ export class Crawler extends Container<InternoEnv> {
     await this.stop();
   }
 }
+
+// Assegnato qui, NON come "static outboundByHost = {...}" nella classe: la
+// libreria registra i gestori nel setter statico di Container, e un campo di
+// classe (ES2022) crea una proprieta' nuova senza chiamarlo. Il container
+// partirebbe lo stesso, ma le richieste a felbot.interno uscirebbero su
+// internet (HTTP 530). Vedi test/crawler.test.ts.
+Crawler.outboundByHost = {
+  "felbot.interno": (req: Request, env: InternoEnv) => gestisciInterno(req, env),
+};
