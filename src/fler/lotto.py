@@ -18,19 +18,21 @@ confini degli atti. L'embedding lo fa il Worker (Workers AI, bge-m3).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from .chunking import chunk_document
 from .config import settings
-from .extract import extract
+from .extract import Extraction, extract
 from .fetcher import Fetcher
+from .normativa import TIPO_RICHIAMO, scheda_atto
 from .pipeline import EXTRACT_WORKERS, MAX_GONE_RATIO, load_sources
 from .privacy import escluso_per_contenuto, escluso_per_titolo
 from .remoto import CatalogoRemoto
@@ -221,6 +223,9 @@ class Lotto:
             esito(svuota=True, status="excluded", error=motivo[:500])
             self._bump("esclusi_dati_personali")
             return
+        if row.get("portal_type") == TIPO_RICHIAMO and row.get("api_url"):
+            await self._richiamo(row, esito)
+            return
         try:
             res = await self.fetcher.get(url, etag=row.get("http_etag"),
                                          last_modified=row.get("http_last_mod"), binary=True)
@@ -262,10 +267,38 @@ class Lotto:
             ext = await asyncio.to_thread(extract, res.content, mime or row.get("mime"),
                                           row.get("filename") or url)
 
+        await self._indicizza(row, ext, esito, content_hash, len(res.content), etag, lastmod)
+
+    async def _richiamo(self, row: dict[str, Any], esito: Callable[..., None]) -> None:
+        """Atto pubblicato altrove: si indicizza la scheda, non si segue il rinvio."""
+        try:
+            dati = await self.fetcher.get_json(row["api_url"])
+        except PermissionError:
+            esito(status="skipped", error="escluso da robots.txt")
+            self._bump("esclusi_robots")
+            return
+        except Exception as exc:
+            esito(status="error", error=f"fetch: {exc}"[:500])
+            self._bump("errori_rete")
+            return
+        ext = scheda_atto(dati)
+        # hash della scheda, non del JSON: quello cambia anche per metadati irrilevanti
+        content_hash = hashlib.sha256(ext.text.encode()).hexdigest()
+        if ext.blocks and content_hash == row.get("indexed_hash") and row.get("ha_frammenti"):
+            esito(status="indexed")
+            self._bump("invariati")
+            return
+        if ext.blocks:
+            self._bump("richiami_normativi")
+        await self._indicizza(row, ext, esito, content_hash, len(ext.text.encode()), None, None)
+
+    async def _indicizza(self, row: dict[str, Any], ext: Extraction, esito: Callable[..., None],
+                         content_hash: str, n_bytes: int, etag: str | None, lastmod: str | None) -> None:
+        doc_id = row["doc_id"]
         if ext.n_chars < 60:
             esito(svuota=True, status="empty", text_chars=ext.n_chars, content_hash=content_hash,
                   error="; ".join(ext.warnings)[:500] or "nessun testo estraibile",
-                  bytes=len(res.content), extract_method=ext.method)
+                  bytes=n_bytes, extract_method=ext.method)
             self._bump("senza_testo")
             return
 
@@ -280,7 +313,7 @@ class Lotto:
         chunks = chunk_document(doc, ext.blocks, target=settings.chunk_target_chars,
                                 overlap=settings.chunk_overlap_chars)
         campi = dict(
-            last_fetched=time.time(), content_hash=content_hash, bytes=len(res.content),
+            last_fetched=time.time(), content_hash=content_hash, bytes=n_bytes,
             text_chars=ext.n_chars, http_etag=etag, http_last_mod=lastmod, extract_method=ext.method,
             via_ocr=int(ext.via_ocr), truncated=int(ext.truncated),
             error="; ".join(ext.warnings)[:500] or None,

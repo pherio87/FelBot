@@ -368,6 +368,25 @@ def extract_zip(data: bytes, _depth: int = 0) -> Extraction:
 
 
 # ------------------------------------------------------------- ODT / ODS / ODP
+def _fogli_odf(foglio, out: Extraction) -> None:
+    """Un blocco per foglio, celle separate da " | " come per XLSX e CSV."""
+    from odf import teletype
+    from odf.table import Table, TableRow
+
+    for tab in foglio.getElementsByType(Table):
+        righe: list[str] = []
+        for riga in tab.getElementsByType(TableRow):
+            celle = [teletype.extractText(c).strip() for c in riga.childNodes]
+            if any(celle):
+                righe.append(" | ".join(c for c in celle if c))
+            if len(righe) >= 4000:
+                out.warnings.append(f"Foglio '{tab.getAttribute('name')}' troncato a 4000 righe")
+                out.truncated = True
+                break
+        if righe:
+            out.blocks.append(Block(text=clean("\n".join(righe)), heading=tab.getAttribute("name")))
+
+
 def extract_odf(data: bytes) -> Extraction:
     from odf import teletype, text as odftext
     from odf.opendocument import load
@@ -381,7 +400,14 @@ def extract_odf(data: bytes) -> Extraction:
 
     heading: str | None = None
     buf: list[str] = []
-    for el in doc.text.childNodes if doc.text else []:
+    # solo i testi hanno doc.text: su fogli e presentazioni l'attributo non
+    # esiste proprio, e leggerlo faceva fallire ogni .ods e .odp
+    foglio = getattr(doc, "spreadsheet", None)
+    if foglio is not None:
+        _fogli_odf(foglio, out)
+        return out
+    corpo = getattr(doc, "text", None)
+    for el in corpo.childNodes if corpo is not None else []:
         name = getattr(el, "qname", (None, ""))[1]
         try:
             t = teletype.extractText(el).strip()

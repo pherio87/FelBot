@@ -500,6 +500,107 @@ cat.replace_chunks("d:1", [])
 check("un documento escluso dopo l'indicizzazione toglie anche i vettori",
       cat.pending_vector_deletes() == ["d:1#0:bbbb"] and not cat.has_chunks("d:1"))
 
+section("Richiami normativi e fogli OpenDocument")
+import asyncio
+import io
+
+from odf.opendocument import OpenDocumentPresentation, OpenDocumentSpreadsheet
+from odf.draw import Frame, Page, TextBox
+from odf.style import MasterPage, PageLayout
+from odf.table import Table, TableCell, TableRow
+from odf.text import P
+
+from fler.extract import extract
+from fler.lotto import Lotto
+
+ATTO = {"@type": "LinkNormativa", "title": "Delibera di GR n. 1716 del 19/11/2012",
+        "description": "Avviso per il catalogo regionale della formazione degli apprendisti",
+        "lawType": {"title": "Delibera Giunta"}, "remoteUrl": "http://altro.server/atto?NUM=1716"}
+
+
+class RemotoFinto:
+    def __init__(self):
+        self.inviati = []
+
+    async def frammenti(self, doc_id, chunks, campi):
+        self.inviati.append((doc_id, chunks, campi))
+
+
+class PortaleFinto:
+    """get() e' la strada che seguiva il rinvio: per un richiamo non va mai usata."""
+    def __init__(self, dati):
+        self.dati, self.pagine = dati, 0
+
+    async def get(self, *a, **k):
+        self.pagine += 1
+        raise RuntimeError("rinvio seguito")
+
+    async def get_json(self, url, params=None):
+        if isinstance(self.dati, Exception):
+            raise self.dati
+        return self.dati
+
+
+def elabora(dati, **riga):
+    remoto, portale, esiti = RemotoFinto(), PortaleFinto(dati), []
+    lotto = Lotto(remoto, portale, [])
+    row = {"doc_id": "f:1", "url": "http://p/atto", "api_url": "http://p/++api++/atto",
+           "portal_type": "LinkNormativa", "title": ATTO["title"], "meta_json": "{}", **riga}
+
+    async def _vai():
+        await lotto._uno(row, asyncio.Semaphore(1), esiti)
+    asyncio.run(_vai())
+    return remoto.inviati, portale, esiti, lotto.stats
+
+
+inv, portale, esiti, stats = elabora(ATTO)
+testo = "\n".join(c["text"] for _, ch, _ in inv for c in ch)
+check("un richiamo normativo si indicizza con numero, data e oggetto",
+      "1716 del 19/11/2012" in testo and "catalogo regionale" in testo, testo[:200])
+check("il rinvio agli altri server non viene seguito", portale.pagine == 0)
+check("la scheda dichiara che il testo integrale manca e dove si trova",
+      "non il testo integrale" in testo and ATTO["remoteUrl"] in testo)
+hash_scheda = inv[0][2]["content_hash"] if inv else ""
+inv, _, esiti, stats = elabora({**ATTO, "modified": "2099"}, indexed_hash=hash_scheda, ha_frammenti=1)
+check("una scheda invariata non si reindicizza", not inv and stats == {"invariati": 1}, str(stats))
+inv, _, esiti, _ = elabora({"title": "", "description": ""})
+check("un richiamo senza titolo ne' oggetto resta senza testo",
+      not inv and esiti[0]["campi"]["status"] == "empty", str(esiti))
+inv, _, esiti, _ = elabora(RuntimeError("503"))
+check("se l'API non risponde e' un errore da ritentare, non un documento vuoto",
+      not inv and esiti[0]["campi"]["status"] == "error", str(esiti))
+
+ods = OpenDocumentSpreadsheet()
+tab = Table(name="Beneficiari")
+for valori in (("Organismo", "Importo"), ("Ente di prova", "12.500,00 euro")):
+    riga = TableRow()
+    for v in valori:
+        cella = TableCell()
+        cella.addElement(P(text=v))
+        riga.addElement(cella)
+    tab.addElement(riga)
+ods.spreadsheet.addElement(tab)
+buf = io.BytesIO()
+ods.save(buf)
+e = extract(buf.getvalue(), "application/vnd.oasis.opendocument.spreadsheet", "x.ods")
+check("un .ods si estrae, e importo ed ente restano sulla stessa riga",
+      "Ente di prova | 12.500,00 euro" in e.text, f"{e.text!r} {e.warnings}")
+
+odp = OpenDocumentPresentation()
+disposizione = PageLayout(name="L")
+odp.automaticstyles.addElement(disposizione)
+mastro = MasterPage(name="M", pagelayoutname=disposizione)
+odp.masterstyles.addElement(mastro)
+pagina, cornice, casella = Page(masterpagename=mastro), Frame(width="10cm", height="2cm"), TextBox()
+casella.addElement(P(text="Diapositiva sui requisiti"))
+cornice.addElement(casella)
+pagina.addElement(cornice)
+odp.presentation.addElement(pagina)
+buf = io.BytesIO()
+odp.save(buf)
+e = extract(buf.getvalue(), "application/vnd.oasis.opendocument.presentation", "x.odp")
+check("un .odp si estrae", "requisiti" in e.text, f"{e.text!r} {e.warnings}")
+
 print("\n" + "─" * 66)
 if fails:
     print(f"\033[31m{len(fails)} VERIFICHE FALLITE\033[0m")
