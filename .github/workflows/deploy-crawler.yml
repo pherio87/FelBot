@@ -19,6 +19,7 @@ on:
       - src/fler/**
       - worker/src/crawler.ts
       - worker/src/interno.ts
+      - .github/workflows/deploy-crawler.yml
   workflow_dispatch:
 
 concurrency:
@@ -56,5 +57,18 @@ jobs:
       - name: Deploy di Worker e container
         run: npx wrangler deploy
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Email che possono aprire /admin. Sta nei segreti del repository, mai nel
+      # codice; se il segreto non c'e', quello gia' presente sul Worker resta.
+      - name: Segreto AMMINISTRATORI sul Worker
+        run: |
+          if [ -z "$AMMINISTRATORI" ]; then
+            echo "::warning::segreto AMMINISTRATORI non impostato su GitHub: passo saltato"
+            exit 0
+          fi
+          printf '%s' "$AMMINISTRATORI" | npx wrangler secret put AMMINISTRATORI
+        env:
+          AMMINISTRATORI: ${{ secrets.AMMINISTRATORI }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
