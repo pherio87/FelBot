@@ -141,6 +141,17 @@ async function inCoda(env: InternoEnv): Promise<{ discovered: number; in_lavoraz
   return { discovered: r?.discovered ?? 0, in_lavorazione: r?.in_lavorazione ?? 0 };
 }
 
+/** C'e' lavoro per il crawler? Stesse condizioni con cui lotto.py ("continua")
+ *  risponde "niente da fare". Si controlla qui, PRIMA di chiamare il container:
+ *  ogni chiamata ne azzera il timer di spegnimento (15 minuti) e una ogni 10
+ *  minuti lo terrebbe acceso, e a pagamento, per tutto il mese. */
+export async function lavoroDaFare(env: Pick<InternoEnv, "DB">): Promise<boolean> {
+  const e = env as InternoEnv;
+  if (await giroCorrente(e)) return true;
+  if (!(await kvGet(e, "last_run_finished"))) return true; // prima indicizzazione mai conclusa
+  return (await inCoda(e)).discovered > 0;
+}
+
 // ------------------------------------------------------------------ rotte
 type Corpo = Record<string, any>;
 

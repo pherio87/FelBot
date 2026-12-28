@@ -18,7 +18,7 @@
 import { getContainer } from "@cloudflare/containers";
 import { verifyAccessJwt } from "./access";
 import type { Crawler } from "./crawler";
-import { gestisciInterno } from "./interno";
+import { gestisciInterno, lavoroDaFare } from "./interno";
 import { gestisciContatto, type ContattoEnv } from "./contatto";
 import { complete, stream, type LlmEnv } from "./llm";
 import { isConfident, Retriever, type RetrieveEnv } from "./retrieve";
@@ -120,6 +120,8 @@ export default {
     const attivo = await env.DB.prepare("SELECT v FROM kv WHERE k = 'crawler_attivo'").first<{ v: string }>();
     if (attivo?.v !== "1") return;
     const modo = event.cron === CRON_NOTTE ? "notte" : "continua";
+    // a riposo il container deve potersi spegnere: vedi lavoroDaFare
+    if (modo === "continua" && !(await lavoroDaFare(env))) return;
     ctx.waitUntil(lotto(env, { modo }).then((r) => console.log(`crawler (${modo}):`, r)));
   },
 } satisfies ExportedHandler<Env>;
